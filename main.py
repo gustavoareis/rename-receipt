@@ -75,7 +75,9 @@ def ocr_paginas(caminho_pdf: Path) -> list[str]:
     """Converte cada página do PDF em imagem e roda OCR, devolvendo uma
     lista com o texto de cada página (na mesma ordem do PDF)."""
     kwargs = {"dpi": DPI_OCR}
-    if CAMINHO_POPPLER:
+    # Só usa o caminho configurado se ele existir; caso contrário, deixa o
+    # pdf2image procurar o Poppler no PATH (ex.: instalado via Chocolatey).
+    if CAMINHO_POPPLER and Path(CAMINHO_POPPLER).is_dir():
         kwargs["poppler_path"] = CAMINHO_POPPLER
     imagens = convert_from_path(str(caminho_pdf), **kwargs)
     return [pytesseract.image_to_string(img, lang=IDIOMA_OCR) for img in imagens]
