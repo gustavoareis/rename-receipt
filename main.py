@@ -27,7 +27,7 @@ REQUISITOS (rodar uma vez, no terminal):
 COMO USAR:
     1. Coloque os PDFs escaneados dentro da pasta "recibos_entrada"
        (ela é criada automaticamente na primeira execução, se não existir).
-    2. Rode:  python3 renomear_recibos.py
+    2. Rode:  python3 main.py
     3. Os arquivos renomeados aparecem em "recibos_renomeados".
     4. Confira o resumo impresso no final — PDFs (ou trechos de PDFs) em
        que o nome ou o mês não puderam ser lidos automaticamente ficam
@@ -47,8 +47,9 @@ from pypdf import PdfReader, PdfWriter
 # CONFIGURAÇÃO
 # ---------------------------------------------------------------------------
 
-PASTA_ENTRADA = Path("recibos_entrada")
-PASTA_SAIDA = Path("recibos_renomeados")
+PASTA_PROJETO = Path(__file__).resolve().parent
+PASTA_ENTRADA = PASTA_PROJETO / "recibos_entrada"
+PASTA_SAIDA = PASTA_PROJETO / "recibos_renomeados"
 PASTA_REVISAR = PASTA_SAIDA / "revisar_manualmente"
 
 DPI_OCR = 300          # resolução usada para converter o PDF em imagem antes do OCR
@@ -59,7 +60,7 @@ IDIOMA_OCR = "por"      # português
 CAMINHO_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 CAMINHO_POPPLER = r"C:\poppler\Library\bin"
 
-if CAMINHO_TESSERACT:
+if CAMINHO_TESSERACT and Path(CAMINHO_TESSERACT).is_file():
     pytesseract.pytesseract.tesseract_cmd = CAMINHO_TESSERACT
 
 MESES = [
@@ -90,40 +91,71 @@ def normalizar(texto: str) -> str:
     return texto.upper()
 
 
+def validar_nome(candidato: str) -> str | None:
+    """Evita usar trechos da declaração ou rótulos como nome da pessoa."""
+    nome = " ".join(candidato.upper().split())
+    if not 5 <= len(nome) <= 80:
+        return None
+    palavras = normalizar(nome).split()
+    if len(palavras) < 2 or palavras[-1] in {"DA", "DE", "DO", "DAS", "DOS", "E"}:
+        return None
+    if any(not re.fullmatch(r"[A-Z]+(?:['’-][A-Z]+)*", p) for p in palavras):
+        return None
+    rotulos = {
+        "AGENTE", "POPULAR", "ALIMENTAR", "USPR", "PORTADOR", "PORTADORA",
+        "ASSINATURA", "CPF", "RG", "DATA", "RECIBO", "BENEFICIARIO", "RESPONSAVEL",
+    }
+    if rotulos.intersection(palavras):
+        return None
+    return nome
+
+
+def extrair_nome_assinatura(texto: str, *, exigir_cpf: bool = False) -> str | None:
+    """Lê somente a primeira linha preenchida após o rótulo ASSINATURA."""
+    padrao = r"(?im)^[ \t]*ASSINATURA[ \t]*:?[ \t]*\r?\n\s*([^\n]+)"
+    if exigir_cpf:
+        padrao += r"\n\s*CPF\b"
+    assinatura = re.search(padrao, texto)
+    return validar_nome(assinatura.group(1)) if assinatura else None
+
+
 def extrair_nome(texto: str) -> str | None:
-    """Procura o padrão 'EU, <NOME>, AGENTE...' (com pequenas variações que
-    o OCR pode gerar) e devolve o nome já limpo."""
-    padroes = [
-        r"EU,\s*([A-ZÀ-ÚÇ][A-ZÀ-ÚÇ\s]{4,80}?),\s*AGENTE",
-        r"EU,\s*([A-ZÀ-ÚÇ][A-ZÀ-ÚÇ\s]{4,80}?),\s*PORTADOR",
-        r"EU,\s*([A-ZÀ-ÚÇ][A-ZÀ-ÚÇ\s]{4,80}?),\s*(?:RG|CPF)",
-    ]
-    for padrao in padroes:
-        m = re.search(padrao, texto, flags=re.IGNORECASE)
-        if m:
-            nome = re.sub(r"\s+", " ", m.group(1)).strip()
-            return nome.upper()
-    return None
+    """Prioriza a declaração. Só usa a assinatura se houver confirmação no recibo."""
+    texto = texto.upper()
+    inicio = re.search(r"\bEU\b[\s,.:;»-]+", texto)
+    declaracao = texto[inicio.end():inicio.end() + 100] if inicio else ""
+    fim = re.search(r"\b(?:AGENTE|PORTADORA?|RG|CPF)\b", declaracao)
+    if fim:
+        nome = validar_nome(declaracao[:fim.start()].rstrip(" \t\r\n,.;:»«-"))
+        if nome:
+            return nome
+
+    # O primeiro nome sozinho não confirma que o restante da linha é um nome.
+    impresso = extrair_nome_assinatura(texto, exigir_cpf=True)
+    primeiro = re.match(r"\w+", declaracao)
+    if primeiro and impresso and normalizar(primeiro.group()) != normalizar(impresso.split()[0]):
+        return None
+    return impresso
 
 
 def extrair_mes(texto: str) -> str | None:
-    """Procura o padrão 'MÊS DE <MES>/<ANO>' (tolerando erros de OCR em
-    acentos) e devolve o nome do mês em maiúsculas, sem acento."""
+    """Aceita apenas meses conhecidos junto ao ano de referência do recibo."""
     texto_norm = normalizar(texto)
-    m = re.search(r"MES\s+DE\s+([A-Z]+)\s*/\s*(\d{4})", texto_norm)
+    m = re.search(r"\bMES\s+DE\s+([A-Z]+)\s*(?:[/-]|\bDE\b)\s*\d{4}\b", texto_norm)
     if not m:
         return None
     mes_bruto = m.group(1)
 
-    meses_norm = [normalizar(mes) for mes in MESES]
-    if mes_bruto in meses_norm:
-        return MESES[meses_norm.index(mes_bruto)]
-
-    for mes, mes_norm in zip(MESES, meses_norm):
-        if mes_norm[:4] == mes_bruto[:4]:
+    for mes in MESES:
+        esperado = normalizar(mes)
+        if esperado == mes_bruto:
             return mes
-
-    return mes_bruto  # devolve como veio, para revisão manual não perder a pista
+        # Tolera uma letra trocada no final de meses longos, sem aceitar
+        # qualquer palavra que apenas comece com as mesmas quatro letras.
+        if len(esperado) >= 6 and len(esperado) == len(mes_bruto) and esperado[:4] == mes_bruto[:4]:
+            if sum(a != b for a, b in zip(esperado, mes_bruto)) == 1:
+                return mes
+    return None
 
 
 def montar_nome_arquivo(mes: str, nome: str) -> str:
@@ -169,7 +201,7 @@ def processar_pdf(caminho_pdf: Path, sucesso: list, falhas: list):
     except Exception as e:
         print(f"  ERRO no OCR: {type(e).__name__}: {e}")
         falhas.append((caminho_pdf.name, f"erro de OCR: {e}"))
-        shutil.copy2(caminho_pdf, PASTA_REVISAR / caminho_pdf.name)
+        shutil.copy2(caminho_pdf, caminho_sem_conflito(PASTA_REVISAR / caminho_pdf.name))
         return
 
     total_paginas = len(textos_paginas)
@@ -177,17 +209,32 @@ def processar_pdf(caminho_pdf: Path, sucesso: list, falhas: list):
     # Para cada página, tenta identificar se ela É O INÍCIO de um recibo
     # (ou seja, tem nome E mês reconhecíveis nela mesma).
     inicios = []  # lista de (indice_pagina, nome, mes)
+    encontrou_nome = encontrou_mes = False
     for i, texto in enumerate(textos_paginas):
         nome = extrair_nome(texto)
         mes = extrair_mes(texto)
+        encontrou_nome |= bool(nome)
+        encontrou_mes |= bool(mes)
         if nome and mes:
+            impresso = extrair_nome_assinatura(texto)
+            if impresso and normalizar(impresso) != normalizar(nome):
+                print(f"  AVISO: página {i + 1} com nomes diferentes na declaração e "
+                      "na assinatura. Mantido o nome da declaração.")
             inicios.append((i, nome, mes))
 
     if not inicios:
         # Nenhuma página do arquivo permitiu identificar nome + mês.
-        print("  NÃO IDENTIFICADO (nome/mês não encontrados em nenhuma página)")
-        falhas.append((caminho_pdf.name, "nome/mês não encontrados em nenhuma página"))
-        shutil.copy2(caminho_pdf, PASTA_REVISAR / caminho_pdf.name)
+        if encontrou_nome and encontrou_mes:
+            motivo = "nome e mês em páginas diferentes"
+        elif encontrou_nome:
+            motivo = "mês de referência não identificado"
+        elif encontrou_mes:
+            motivo = "nome não identificado com segurança"
+        else:
+            motivo = "nome e mês não identificados"
+        print(f"  NÃO IDENTIFICADO ({motivo})")
+        falhas.append((caminho_pdf.name, motivo))
+        shutil.copy2(caminho_pdf, caminho_sem_conflito(PASTA_REVISAR / caminho_pdf.name))
         return
 
     # Se a primeira página com recibo identificado não é a página 0, as
@@ -253,7 +300,7 @@ def main():
         except Exception as e:
             print(f"  ERRO inesperado: {type(e).__name__}: {e}")
             falhas.append((caminho_pdf.name, f"erro inesperado: {e}"))
-            shutil.copy2(caminho_pdf, PASTA_REVISAR / caminho_pdf.name)
+            shutil.copy2(caminho_pdf, caminho_sem_conflito(PASTA_REVISAR / caminho_pdf.name))
 
     print("\n" + "=" * 60)
     print(f"Concluído: {len(sucesso)} recibo(s) renomeado(s) com sucesso, "

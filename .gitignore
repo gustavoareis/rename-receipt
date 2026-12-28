@@ -1,3 +1,19 @@
+# Recibos e anexos locais. Versionar apenas os marcadores das pastas.
+/recibos_entrada/*
+!/recibos_entrada/.gitkeep
+/recibos_renomeados/*
+!/recibos_renomeados/revisar_manualmente/
+/recibos_renomeados/revisar_manualmente/*
+!/recibos_renomeados/revisar_manualmente/.gitkeep
+
+# PDFs soltos, editores e arquivos do sistema
+*.[pP][dD][fF]
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+Desktop.ini
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
@@ -82,8 +98,6 @@ target/
 profile_default/
 ipython_config.py
 
-recibos_entrada
-
 # pyenv
 #   For a library or package, you might want to ignore these files since the code is
 #   intended to run in multiple environments; otherwise, check them in:
@@ -131,6 +145,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/
